@@ -1,0 +1,213 @@
+﻿@page "/formulas"
+@using System.Text.Json
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.Options
+@using TestCoptis.Application.DTOs
+@using TestCoptis.Application.Interfaces.Services
+@using TestCoptis.Domain.Entities
+@using TestCoptis.Infrastructure.Configuration
+@inject IFormulaService FormulaService
+@inject IRawMaterialService RawMaterialService
+@inject ISubstanceService SubstanceService
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject IOptions<MassImportConfiguration> MassImportConfig
+
+<h3>Available Formulas</h3>
+
+<div class="mb-3">
+    You can either import a formula using a json file,
+    <InputFile OnChange="OnFileSelected" accept=".json" /><br/>
+    or by placing some formula json files in the C:/FormulasToImport folder, and clicking this button.
+    <button class="btn btn-success ms-2" @onclick="MassImportFormulas">
+        Mass Import from Config Folder
+    </button>
+</div>
+
+@if (formulas == null)
+{
+    <p><em>Loading...</em></p>
+}
+else if (!formulas.Any())
+{
+    <p><em>No formulas found.</em></p>
+}
+else
+{
+    <table class="table table-striped">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Weight</th>
+                <th>Total Cost (EUR)</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var f in formulas)
+            {
+                <tr>
+                    <td>@f.Name</td>
+                    <td>@f.Weight @f.WeightUnit</td>
+                    <td>@f.GetTotalCost() €</td>
+                    <td>
+                        <button class="btn btn-primary btn-sm me-2" @onclick="() => ViewDetails(f.Id)">
+                            View Details
+                        </button>
+                        <button class="btn btn-danger btn-sm" @onclick="() => DeleteFormula(f.Id)">
+                            Delete
+                        </button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private List<Formula>? formulas;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadFormulas();
+    }
+
+    private async Task LoadFormulas()
+    {
+        formulas = (await FormulaService.GetAllAsync(
+            include: x => x.Include(f => f.FormulaRawMaterials)
+                           .ThenInclude(r => r.RawMaterial)
+                           .ThenInclude(p => p.Price)
+        )).ToList();
+    }
+
+    private void ViewDetails(int formulaId)
+    {
+        Nav.NavigateTo($"/formula/{formulaId}");
+    }
+
+    private async Task DeleteFormula(int id)
+    {
+        await FormulaService.DeleteFormulaAsync(id);
+        await LoadFormulas();
+    }
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        using var stream = file.OpenReadStream();
+        using var reader = new StreamReader(stream);
+        var json = await reader.ReadToEndAsync();
+
+        try
+        {
+            var importedFormula = JsonSerializer.Deserialize<FormulaDto>(json, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            });
+
+            if (importedFormula != null)
+            {
+                bool exists = (await FormulaService
+                    .FindAsync(f => f.Name.ToLower() == importedFormula.Name.ToLower()))
+                    .Any();
+
+                if (exists)
+                {
+                    await JS.InvokeVoidAsync("alert", $"A formula named '{importedFormula.Name}' already exists. Import canceled.");
+                    return;
+                }
+
+                await FormulaService.ImportFormulaAsync(importedFormula);
+                await LoadFormulas();
+                await JS.InvokeVoidAsync("alert", "Formula imported successfully!");
+            }
+        }
+        catch (Exception ex)
+        {
+            await JS.InvokeVoidAsync("alert", $"Error importing formula: {ex.Message}");
+        }
+    }
+
+    private async Task MassImportFormulas()
+    {
+        try
+        {
+            var folderPath = MassImportConfig.Value.ImportFolderPath;
+
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            {
+                await JS.InvokeVoidAsync("alert", "Configured folder path not found.");
+                return;
+            }
+
+            var files = Directory.GetFiles(folderPath, "*.json");
+            if (files.Length == 0)
+            {
+                await JS.InvokeVoidAsync("alert", "No JSON files found in folder.");
+                return;
+            }
+
+            int importedCount = 0;
+            foreach (var file in files)
+            {
+                var json = await File.ReadAllTextAsync(file);
+
+                try
+                {
+                    var singleFormula = JsonSerializer.Deserialize<FormulaDto>(json, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+
+                    if (singleFormula != null)
+                    {
+                        bool exists = (await FormulaService
+                            .FindAsync(f => f.Name.ToLower() == singleFormula.Name.ToLower()))
+                            .Any();
+
+                        if (!exists)
+                        {
+                            await FormulaService.ImportFormulaAsync(singleFormula);
+                            importedCount++;
+                        }
+
+                        continue;
+                    }
+
+                    var formulaList = JsonSerializer.Deserialize<List<FormulaDto>>(json, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+
+                    if (formulaList != null)
+                    {
+                        foreach (var f in formulaList)
+                        {
+                            bool exists = (await FormulaService
+                                .FindAsync(x => x.Name.ToLower() == f.Name.ToLower()))
+                                .Any();
+
+                            if (!exists)
+                            {
+                                await FormulaService.ImportFormulaAsync(f);
+                                importedCount++;
+                            }
+                        }
+                    }
+                }
+                catch (Exception innerEx)
+                {
+                    await JS.InvokeVoidAsync("alert", $"Error importing file '{Path.GetFileName(file)}': {innerEx.Message}");
+                }
+            }
+
+            await LoadFormulas();
+            await JS.InvokeVoidAsync("alert", $"{importedCount} formulas imported successfully!");
+        }
+        catch (Exception ex)
+        {
+            await JS.InvokeVoidAsync("alert", $"Error during mass import: {ex.Message}");
+        }
+    }
+}

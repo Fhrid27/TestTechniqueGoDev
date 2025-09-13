@@ -1,0 +1,108 @@
+﻿@page "/formula/{FormulaId:int}"
+@using TestCoptis.Domain.Entities
+@using TestCoptis.Application.Interfaces.Services
+@inject IFormulaService FormulaService
+@inject IRawMaterialService RawMaterialService
+
+<h3>Raw Materials for Formula @formula?.Name</h3>
+
+@if (formula == null)
+{
+    <p><em>Loading...</em></p>
+}
+else if (!formula.FormulaRawMaterials.Any())
+{
+    <p><em>No raw materials found for this formula.</em></p>
+}
+else
+{
+    <table class="table table-striped">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Price (€/Kg)</th>
+                <th>Percentage</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var frm in formula.FormulaRawMaterials)
+            {
+                var rawMaterial = frm.RawMaterial;
+                if (rawMaterial == null) continue;
+
+                <tr>
+                    <td>@rawMaterial.Name</td>
+                    <td>
+                        @if (editingRawMaterialId == rawMaterial.Id)
+                        {
+                            <input type="number" step="0.01"
+                                   class="form-control"
+                                   @bind="editedPrice" />
+                        }
+                        else
+                        {
+                            @rawMaterial.Price.Amount
+                        }
+                    </td>
+                    <td>@frm.Percentage %</td>
+                    <td>
+                        @if (editingRawMaterialId == rawMaterial.Id)
+                        {
+                            <button class="btn btn-success btn-sm" @onclick="() => SavePrice(rawMaterial.Id)">
+                                Save
+                            </button>
+                            <button class="btn btn-secondary btn-sm" @onclick="CancelEdit">
+                                Cancel
+                            </button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-primary btn-sm" @onclick="() => StartEdit(rawMaterial.Id, rawMaterial.Price.Amount)">
+                                Edit Price
+                            </button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter]
+    public int FormulaId { get; set; }
+
+    private Formula? formula;
+    private int? editingRawMaterialId;
+    private decimal editedPrice;
+
+    protected override async Task OnInitializedAsync()
+    {
+        formula = await FormulaService.GetByIdAsync(FormulaId);
+    }
+
+    private void StartEdit(int rawMaterialId, decimal currentPrice)
+    {
+        editingRawMaterialId = rawMaterialId;
+        editedPrice = currentPrice;
+    }
+
+    private void CancelEdit()
+    {
+        editingRawMaterialId = null;
+    }
+
+    private async Task SavePrice(int rawMaterialId)
+    {
+        var frm = formula?.FormulaRawMaterials.FirstOrDefault(f => f.RawMaterialId == rawMaterialId);
+        if (frm?.RawMaterial != null)
+        {
+            frm.RawMaterial.Price.Amount = editedPrice;
+            await RawMaterialService.UpdateAsync(frm.RawMaterial);
+            formula = await FormulaService.GetByIdAsync(FormulaId);
+        }
+
+        editingRawMaterialId = null;
+    }
+}
